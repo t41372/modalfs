@@ -467,21 +467,25 @@ func TestWriteDuringCommit(t *testing.T) {
 	e.waitRemote("f.bin", want, 3*time.Minute)
 }
 
-// Deleting a file while it uploads: it must not reappear on Modal.
+// Deleting a file while it uploads must leave it absent on Modal, even if
+// the commit finishes before the deletion takes effect.
 func TestDeleteDuringCommit(t *testing.T) {
-	e := setup(t, modalfake.Options{UpBytesPerSec: 10 * MiB}, nil)
-	e.writeFile("gone.bin", randomBytes(t, 80*MiB))
+	const size = 24 * MiB
+	const rate = 2 * MiB
+	// Disable uploads ahead so the bytes counted here come from the commit.
+	e := setup(t, modalfake.Options{UpBytesPerSec: rate}, []string{"-max-pending", "-1s"})
+	e.writeFile("gone.bin", randomBytes(t, size))
 	e.waitUploading(30 * time.Second)
+	if uploaded := e.net.Received(); uploaded >= size {
+		t.Fatalf("upload already finished before deletion (%d bytes transferred)", uploaded)
+	}
 	if err := os.Remove(filepath.Join(e.mnt, "gone.bin")); err != nil {
 		t.Fatal(err)
 	}
-	// long enough for the interrupted upload to have finished, had it gone on
-	time.Sleep(10 * time.Second)
-	if _, err := e.remote("gone.bin"); err == nil {
-		t.Fatal("a file deleted during its commit is on Modal")
-	}
-	if n := e.net.Received(); n >= 80*MiB {
-		t.Errorf("the whole deleted file was uploaded anyway (%d MiB)", n/MiB)
+	// Give a commit that outlived the deletion time to publish its data.
+	time.Sleep(15 * time.Second)
+	if _, _, err := e.client.BlockURLs(context.Background(), e.vol.ID, "gone.bin", 0, 1); !modalapi.IsNotFound(err) {
+		t.Fatalf("deleted file on Modal: want NotFound, got %v", err)
 	}
 }
 
